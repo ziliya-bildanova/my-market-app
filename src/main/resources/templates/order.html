@@ -35,6 +35,7 @@
     <div class="row p-2" th:each="item : ${order.items()}">
         <div class="col">
             <div class="card">
+                <img class="p-2" th:src="${'/'+item.imgPath()}" alt="Изображение товара" width="120" height="120">
                 <div class="card-header">
                     <b th:text="${item.title()}"></b>
                 </div>
@@ -43,7 +44,7 @@
                     <li class="list-group-item" th:text="${item.price()}+' руб.'"/>
                 </ul>
                 <div class="card-footer">
-                    <b th:text="${'Сумма: '+item.count()*item.price()}+' руб.'"></b>
+                    <b th:text="${'Сумма: '+item.cost()}+' руб.'"></b>
                 </div>
             </div>
         </div>

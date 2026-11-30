@@ -27,7 +27,7 @@ public class PurchaseService {
             return orders.save(new Order(LocalDateTime.now())).flatMap(order ->
                 reactor.core.publisher.Flux.fromIterable(cart).concatMap(line -> items.findById(line.getItemId())
                     .flatMap(item -> lines.save(new OrderItem(order.getId(), item.getId(), item.getTitle(),
-                            item.getPrice(), line.getQuantity())))).then(carts.deleteAll(cart))
+                            item.getImgPath(), item.getPrice(), line.getQuantity())))).then(carts.deleteAll(cart))
                     .thenReturn(order.getId()));
         });
     }

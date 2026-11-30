@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS order_items (
     order_id BIGINT       NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
     item_id  BIGINT       NOT NULL REFERENCES items (id),
     title    VARCHAR(255) NOT NULL,
+    img_path VARCHAR(255) NOT NULL,
     price    BIGINT       NOT NULL CHECK (price >= 0),
     quantity INT          NOT NULL CHECK (quantity > 0)
 );
