@@ -6,6 +6,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import reactor.core.publisher.Mono;
 import ru.yandex.practicum.mymarket.cart.dto.CartAction;
+import ru.yandex.practicum.mymarket.common.Money;
 import ru.yandex.practicum.mymarket.cart.dto.CartDto;
 import ru.yandex.practicum.mymarket.cart.model.CartItem;
 import ru.yandex.practicum.mymarket.cart.repository.CartItemRepository;
@@ -24,13 +25,13 @@ public class CartService {
             items.findAllById(lines.stream().map(CartItem::getItemId).toList()).collectMap(item -> item.getId())
                 .map(byId -> {
                     List<ItemDto> result = lines.stream().map(line -> ItemDto.of(byId.get(line.getItemId()), line.getQuantity())).toList();
-                    return new CartDto(result, result.stream().mapToLong(item -> item.price() * item.count()).sum());
+                    return new CartDto(result, Money.total(result.stream().map(item -> Money.cost(item.price(), item.count())).toList()));
                 }));
     }
 
     public Mono<Map<Long, Integer>> getItemCounts(List<Long> ids) {
         if (ids.isEmpty()) return Mono.just(Map.of());
-        return carts.findAll().filter(line -> ids.contains(line.getItemId()))
+        return carts.findByItemIdIn(ids)
                 .collectMap(CartItem::getItemId, CartItem::getQuantity);
     }
 
