@@ -7,21 +7,37 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Semaphore;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.reactive.TransactionalOperator;
+import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 import ru.yandex.practicum.mymarket.item.exception.ItemImportException;
 import ru.yandex.practicum.mymarket.item.model.Item;
 import ru.yandex.practicum.mymarket.item.repository.ItemRepository;
 
 @Service
 public class ItemImportService {
+    public static final int MAX_ROWS = 1_000;
+    private final Semaphore imports = new Semaphore(2);
     private final ItemRepository items;
-    public ItemImportService(ItemRepository items) { this.items = items; }
+    private final TransactionalOperator transaction;
 
-    @Transactional
+    public ItemImportService(ItemRepository items, TransactionalOperator transaction) {
+        this.items = items; this.transaction = transaction;
+    }
+
     public Mono<Integer> importItems(InputStream csv) {
-        return Mono.fromCallable(() -> parse(csv)).flatMap(parsed -> items.saveAll(parsed).count().map(Long::intValue));
+        return Mono.defer(() -> {
+            if (!imports.tryAcquire()) {
+                return Mono.error(new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Слишком много одновременных загрузок"));
+            }
+            return Mono.fromCallable(() -> parse(csv)).subscribeOn(Schedulers.boundedElastic())
+                    .flatMap(parsed -> transaction.transactional(items.saveAll(parsed).count().map(Long::intValue)))
+                    .doFinally(signal -> imports.release());
+        });
     }
 
     private List<Item> parse(InputStream csv) {
@@ -34,6 +50,7 @@ public class ItemImportService {
             while ((line = reader.readLine()) != null) {
                 number++;
                 if (line.isBlank()) continue;
+                if (parsed.size() == MAX_ROWS) throw new ItemImportException("В файле должно быть не больше " + MAX_ROWS + " товаров");
                 String[] columns = line.split(";", -1);
                 if (columns.length != 4 || columns[0].isBlank()) throw new ItemImportException("Строка " + number + ": неверный формат");
                 long price;
