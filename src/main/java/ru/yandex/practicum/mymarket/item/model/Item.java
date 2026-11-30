@@ -16,6 +16,10 @@ public class Item {
     public Item(String title, String description, String imgPath, long price) {
         this.title = title; this.description = description; this.imgPath = imgPath; this.price = price;
     }
+    public Item(long id, String title, String description, String imgPath, long price) {
+        this(title, description, imgPath, price);
+        this.id = id;
+    }
     public Long getId() { return id; }
     public String getTitle() { return title; }
     public String getDescription() { return description; }

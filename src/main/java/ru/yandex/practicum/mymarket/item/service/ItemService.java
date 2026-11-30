@@ -1,11 +1,8 @@
 package ru.yandex.practicum.mymarket.item.service;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import org.springframework.stereotype.Service;
-import org.springframework.util.StringUtils;
-import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import ru.yandex.practicum.mymarket.cart.service.CartService;
 import ru.yandex.practicum.mymarket.item.dto.CatalogPageDto;
@@ -15,24 +12,23 @@ import ru.yandex.practicum.mymarket.item.dto.SortType;
 import ru.yandex.practicum.mymarket.item.exception.ItemNotFoundException;
 import ru.yandex.practicum.mymarket.item.model.Item;
 import ru.yandex.practicum.mymarket.item.repository.ItemRepository;
+import ru.yandex.practicum.mymarket.item.repository.CatalogRepository;
 
 @Service
 public class ItemService {
     private final ItemRepository items;
     private final CartService cart;
-    public ItemService(ItemRepository items, CartService cart) { this.items = items; this.cart = cart; }
+    private final CatalogRepository catalog;
+    public ItemService(ItemRepository items, CartService cart, CatalogRepository catalog) {
+        this.items = items; this.cart = cart; this.catalog = catalog;
+    }
 
     public Mono<CatalogPageDto> getCatalogPage(String search, SortType sort, int pageNumber, int pageSize) {
         int number = Math.max(pageNumber, 1);
         int size = List.of(2, 5, 10, 20, 50, 100).contains(pageSize) ? pageSize : 5;
-        Flux<Item> source = StringUtils.hasText(search) ? items.search("%" + search.strip().toLowerCase()
-                .replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%") : items.findAll();
-        Comparator<Item> comparator = switch (sort) {
-            case ALPHA -> Comparator.comparing(Item::getTitle, String.CASE_INSENSITIVE_ORDER).thenComparing(Item::getId);
-            case PRICE -> Comparator.comparingLong(Item::getPrice).thenComparing(Item::getId);
-            case NO -> Comparator.comparing(Item::getId);
-        };
-        return source.sort(comparator).skip((long) (number - 1) * size).take(size + 1L).collectList()
+        String pattern = "%" + search.strip().toLowerCase(java.util.Locale.ROOT)
+                .replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+        return catalog.page(pattern, sort, (long) (number - 1) * size, size + 1).collectList()
             .flatMap(found -> {
                 boolean next = found.size() > size;
                 List<Item> page = found.subList(0, Math.min(size, found.size()));
