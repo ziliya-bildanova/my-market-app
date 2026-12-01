@@ -7,6 +7,7 @@ import org.springframework.transaction.annotation.Transactional;
 import reactor.core.publisher.Mono;
 import ru.yandex.practicum.mymarket.cart.dto.CartAction;
 import ru.yandex.practicum.mymarket.common.Money;
+import ru.yandex.practicum.mymarket.common.AmountLimitException;
 import ru.yandex.practicum.mymarket.cart.dto.CartDto;
 import ru.yandex.practicum.mymarket.cart.model.CartItem;
 import ru.yandex.practicum.mymarket.cart.repository.CartItemRepository;
@@ -18,7 +19,10 @@ import ru.yandex.practicum.mymarket.item.repository.ItemRepository;
 public class CartService {
     private final CartItemRepository carts;
     private final ItemRepository items;
-    public CartService(CartItemRepository carts, ItemRepository items) { this.carts = carts; this.items = items; }
+    private final CartLock lock;
+    public CartService(CartItemRepository carts, ItemRepository items, CartLock lock) {
+        this.carts = carts; this.items = items; this.lock = lock;
+    }
 
     public Mono<CartDto> getCart() {
         return carts.findAllByOrderByIdAsc().collectList().flatMap(lines ->
@@ -41,13 +45,37 @@ public class CartService {
 
     @Transactional
     public Mono<Void> changeItemCount(long id, CartAction action) {
-        return items.findById(id).switchIfEmpty(Mono.error(new ItemNotFoundException(id)))
-            .flatMap(item -> carts.findByItemId(id).flatMap(line -> {
-                if (action == CartAction.DELETE || (action == CartAction.MINUS && line.getQuantity() == 1))
-                    return carts.delete(line).thenReturn(line);
-                line.setQuantity(line.getQuantity() + (action == CartAction.PLUS ? 1 : -1));
-                return carts.save(line);
-            }).switchIfEmpty(Mono.defer(() -> action == CartAction.PLUS
-                    ? carts.save(new CartItem(id, 1)) : Mono.empty()))).then();
+        return lock.acquire().then(items.findById(id).switchIfEmpty(Mono.error(new ItemNotFoundException(id))))
+                .flatMap(item -> carts.findAllByOrderByIdAsc().collectList().flatMap(current -> {
+                    CartItem existing = current.stream().filter(line -> line.getItemId() == id).findFirst().orElse(null);
+                    int oldCount = existing == null ? 0 : existing.getQuantity();
+                    int count;
+                    try {
+                        count = switch (action) {
+                            case PLUS -> Math.addExact(oldCount, 1);
+                            case MINUS -> Math.max(0, oldCount - 1);
+                            case DELETE -> 0;
+                        };
+                    } catch (ArithmeticException ex) {
+                        return Mono.error(new AmountLimitException(ex));
+                    }
+                    return items.findAllById(current.stream().map(CartItem::getItemId).toList())
+                            .collectMap(product -> product.getId())
+                            .flatMap(byId -> Mono.fromCallable(() -> {
+                                long total = 0;
+                                for (CartItem line : current) {
+                                    int quantity = line.getItemId() == id ? count : line.getQuantity();
+                                    total = Math.addExact(total, Money.cost(byId.get(line.getItemId()).getPrice(), quantity));
+                                }
+                                if (existing == null && count > 0) Math.addExact(total, Money.cost(item.getPrice(), count));
+                                return count;
+                            }).onErrorMap(ArithmeticException.class, AmountLimitException::new))
+                            .flatMap(validCount -> {
+                                if (existing == null) return validCount == 0 ? Mono.empty() : carts.save(new CartItem(id, validCount)).then();
+                                if (validCount == 0) return carts.delete(existing);
+                                existing.setQuantity(validCount);
+                                return carts.save(existing).then();
+                            });
+                })).then();
     }
 }
