@@ -26,10 +26,10 @@
         </div>
         <div class="row p-2">
             <div class="col">
-                <div class="hstack gap-3">
-                    <input class="form-control me-2 mw-100" type="search" placeholder="Найти..." aria-label="Поиск" name="search" th:value="${search}" form="main"/>
+                <div class="d-flex flex-wrap align-items-center gap-3">
+                    <input class="form-control flex-grow-1" style="min-width: 180px; width: auto;" type="search" placeholder="Найти..." aria-label="Поиск" name="search" th:value="${search}" form="main"/>
                     <button class="btn btn-outline-success" type="submit" form="main">Найти</button>
-                    <div class="form-floating w-25">
+                    <div class="form-floating" style="min-width: 160px;">
                         <select class="form-select" id="sort" name="sort" onchange="document.getElementById('main').submit()" form="main">
                             <option value="NO" th:selected="${sort=='NO'}">нет</option>
                             <option value="ALPHA" th:selected="${sort=='ALPHA'}">по алфавиту</option>
@@ -37,7 +37,7 @@
                         </select>
                         <label for="sort">Сортировка</label>
                     </div>
-                    <div class="form-floating w-25">
+                    <div class="form-floating" style="min-width: 160px;">
                         <select class="form-select" id="pageSize" name="pageSize" onchange="document.getElementById('main').submit()" form="main">
                             <option value="2" th:selected="${paging.pageSize()==2}">2</option>
                             <option value="5" th:selected="${paging.pageSize()==5}">5</option>
