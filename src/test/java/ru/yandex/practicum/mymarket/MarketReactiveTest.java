@@ -3,6 +3,11 @@ package ru.yandex.practicum.mymarket;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,10 +17,15 @@ import org.springframework.http.client.MultipartBodyBuilder;
 import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.test.StepVerifier;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 import ru.yandex.practicum.mymarket.cart.dto.CartAction;
+import ru.yandex.practicum.mymarket.cart.model.CartItem;
 import ru.yandex.practicum.mymarket.cart.repository.CartItemRepository;
 import ru.yandex.practicum.mymarket.cart.service.CartService;
 import ru.yandex.practicum.mymarket.item.model.Item;
+import ru.yandex.practicum.mymarket.item.service.ItemImportService;
 import ru.yandex.practicum.mymarket.item.repository.ItemRepository;
 import ru.yandex.practicum.mymarket.order.repository.OrderItemRepository;
 import ru.yandex.practicum.mymarket.order.repository.OrderRepository;
@@ -33,6 +43,7 @@ class MarketReactiveTest {
     @Autowired CartService cart;
     @Autowired PurchaseService purchases;
     @Autowired OrderService orderService;
+    @Autowired ItemImportService imports;
 
     @BeforeEach
     void clean() {
@@ -207,5 +218,144 @@ class MarketReactiveTest {
                     assertThat(order.id()).isEqualTo(firstOrder);
                     assertThat(order.items()).singleElement().satisfies(line -> assertThat(line.title()).isEqualTo("Первый"));
                 }).verifyComplete();
+    }
+
+    @Test
+    void rejectsOverflowBeforeChangingCartAndBeforeCreatingOrder() {
+        Item item = items.save(new Item("Дорогой", "Описание", "images/ball.svg", Long.MAX_VALUE)).block();
+        cart.changeItemCount(item.getId(), CartAction.PLUS).block();
+        web.post().uri("/items/" + item.getId()).body(BodyInserters.fromFormData("action", "PLUS"))
+                .exchange().expectStatus().isEqualTo(409);
+        StepVerifier.create(cart.getItemCount(item.getId())).expectNext(1).verifyComplete();
+        CartItem corrupted = cartItems.findByItemId(item.getId()).block();
+        corrupted.setQuantity(2);
+        cartItems.save(corrupted).block();
+        StepVerifier.create(purchases.purchase()).expectErrorMatches(error ->
+                error instanceof ru.yandex.practicum.mymarket.common.AmountLimitException).verify();
+        StepVerifier.create(orders.count()).expectNext(0L).verifyComplete();
+        StepVerifier.create(cart.getItemCount(item.getId())).expectNext(2).verifyComplete();
+    }
+
+    @Test
+    void rejectsOverflowOfCartTotalAcrossDifferentItems() {
+        Item expensive = items.save(new Item("Дорогой", "Описание", "images/ball.svg", Long.MAX_VALUE)).block();
+        Item cheap = items.save(new Item("Дешёвый", "Описание", "images/ball.svg", 1)).block();
+        cart.changeItemCount(expensive.getId(), CartAction.PLUS).block();
+        StepVerifier.create(cart.changeItemCount(cheap.getId(), CartAction.PLUS))
+                .expectError(ru.yandex.practicum.mymarket.common.AmountLimitException.class).verify();
+        StepVerifier.create(cartItems.count()).expectNext(1L).verifyComplete();
+        StepVerifier.create(cart.getCart()).assertNext(value -> assertThat(value.total()).isEqualTo(Long.MAX_VALUE))
+                .verifyComplete();
+    }
+
+    @Test
+    void importsQuotedSemicolonsAndRejectsOversizedFields() {
+        MultipartBodyBuilder valid = new MultipartBodyBuilder();
+        valid.part("file", "title;description;imgPath;price\nРакетка;\"Описание; продолжение\";;42\n"
+                .getBytes(StandardCharsets.UTF_8)).filename("quoted.csv");
+        web.post().uri("/items/import").bodyValue(valid.build()).exchange().expectStatus().is3xxRedirection();
+        StepVerifier.create(items.findAll()).assertNext(item -> assertThat(item.getDescription())
+                .isEqualTo("Описание; продолжение")).verifyComplete();
+
+        for (String row : new String[] {
+                "Я".repeat(256) + ";Описание;;42",
+                "Товар;" + "Д".repeat(2001) + ";;42",
+                "Товар;Описание;" + "i".repeat(256) + ";42",
+                "Товар;Описание;;9223372036854775808"}) {
+            MultipartBodyBuilder invalid = new MultipartBodyBuilder();
+            invalid.part("file", ("title;description;imgPath;price\n" + row + "\n")
+                    .getBytes(StandardCharsets.UTF_8)).filename("invalid.csv");
+            web.post().uri("/items/import").bodyValue(invalid.build()).exchange().expectStatus().isOk()
+                    .expectBody(String.class).value(body -> assertThat(body).contains("Строка 2:"));
+        }
+        StepVerifier.create(items.count()).expectNext(1L).verifyComplete();
+    }
+
+    @Test
+    void concurrentAddsDoNotLoseUpdates() {
+        Item item = items.save(new Item("Мяч", "Описание", "images/ball.svg", 10)).block();
+        CountDownLatch start = new CountDownLatch(1);
+        Mono.when(IntStream.range(0, 8).mapToObj(i -> Mono.defer(() -> {
+            await(start);
+            return cart.changeItemCount(item.getId(), CartAction.PLUS);
+        }).subscribeOn(Schedulers.boundedElastic())).toList())
+                .doOnSubscribe(subscription -> start.countDown()).block(java.time.Duration.ofSeconds(30));
+        StepVerifier.create(cart.getCart()).assertNext(value -> {
+            assertThat(value.items()).singleElement().satisfies(line -> assertThat(line.count()).isEqualTo(8));
+            assertThat(value.total()).isEqualTo(80);
+        }).verifyComplete();
+    }
+
+    @Test
+    void simultaneousPurchasesCreateOnlyOneOrder() {
+        Item item = items.save(new Item("Мяч", "Описание", "images/ball.svg", 10)).block();
+        cart.changeItemCount(item.getId(), CartAction.PLUS).block();
+        CountDownLatch start = new CountDownLatch(1);
+        var purchased = Flux.merge(IntStream.range(0, 2).mapToObj(i -> Mono.defer(() -> {
+            await(start);
+            return purchases.purchase();
+        }).subscribeOn(Schedulers.boundedElastic())).toList())
+                .doOnSubscribe(subscription -> start.countDown()).collectList().block(java.time.Duration.ofSeconds(30));
+        assertThat(purchased).hasSize(1);
+        StepVerifier.create(orders.count()).expectNext(1L).verifyComplete();
+        StepVerifier.create(cartItems.count()).expectNext(0L).verifyComplete();
+    }
+
+    @Test
+    void cartUpdateRacingPurchaseRetainsEveryUnit() {
+        Item item = items.save(new Item("Мяч", "Описание", "images/ball.svg", 10)).block();
+        cart.changeItemCount(item.getId(), CartAction.PLUS).block();
+        CountDownLatch start = new CountDownLatch(1);
+        Mono.when(Mono.defer(() -> { await(start); return purchases.purchase(); }).subscribeOn(Schedulers.boundedElastic()),
+                Mono.defer(() -> { await(start); return cart.changeItemCount(item.getId(), CartAction.PLUS); })
+                        .subscribeOn(Schedulers.boundedElastic()))
+                .doOnSubscribe(subscription -> start.countDown()).block(java.time.Duration.ofSeconds(30));
+        int ordered = orderService.getOrders().flatMapIterable(order -> order.items()).map(line -> line.count())
+                .reduce(0, Integer::sum).block();
+        int remaining = cart.getItemCount(item.getId()).block();
+        assertThat(ordered + remaining).isEqualTo(2);
+        StepVerifier.create(orders.count()).expectNext(1L).verifyComplete();
+    }
+
+    @Test
+    void parallelImportLimitRejectsThirdRequest() throws Exception {
+        CountDownLatch entered = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        byte[] content = "title;description;imgPath;price\nМяч;Описание;;10\n".getBytes(StandardCharsets.UTF_8);
+        class DelayedInput extends ByteArrayInputStream {
+            private boolean waiting = true;
+            DelayedInput() { super(content); }
+            @Override public synchronized int read(byte[] bytes, int offset, int length) {
+                if (waiting) {
+                    waiting = false;
+                    entered.countDown();
+                    await(release);
+                }
+                return super.read(bytes, offset, length);
+            }
+        }
+        var first = imports.importItems(new DelayedInput()).subscribeOn(Schedulers.boundedElastic()).toFuture();
+        var second = imports.importItems(new DelayedInput()).subscribeOn(Schedulers.boundedElastic()).toFuture();
+        try {
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            StepVerifier.create(imports.importItems(new ByteArrayInputStream(content)))
+                    .expectErrorMatches(error -> error instanceof org.springframework.web.server.ResponseStatusException
+                            && ((org.springframework.web.server.ResponseStatusException) error).getStatusCode().value() == 429)
+                    .verify();
+        } finally {
+            release.countDown();
+        }
+        assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo(1);
+        assertThat(second.get(10, TimeUnit.SECONDS)).isEqualTo(1);
+        StepVerifier.create(items.count()).expectNext(2L).verifyComplete();
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) throw new AssertionError("Операция не стартовала вовремя");
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(ex);
+        }
     }
 }
