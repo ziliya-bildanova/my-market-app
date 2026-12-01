@@ -1,6 +1,5 @@
 package ru.yandex.practicum.mymarket.item.service;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -8,6 +7,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Semaphore;
+import org.apache.commons.csv.CSVFormat;
+import org.apache.commons.csv.CSVParser;
+import org.apache.commons.csv.CSVRecord;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.reactive.TransactionalOperator;
@@ -42,25 +44,41 @@ public class ItemImportService {
 
     private List<Item> parse(InputStream csv) {
         List<Item> parsed = new ArrayList<>();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(csv, StandardCharsets.UTF_8))) {
-            String header = reader.readLine();
-            if (header == null || header.replace("\uFEFF", "").isBlank()) throw new ItemImportException("Файл пустой");
-            String line;
-            int number = 1;
-            while ((line = reader.readLine()) != null) {
-                number++;
-                if (line.isBlank()) continue;
+        CSVFormat format = CSVFormat.DEFAULT.builder().setDelimiter(';').setIgnoreEmptyLines(true)
+                .setMaxRows(MAX_ROWS + 2L).get();
+        try (CSVParser parser = format.parse(new InputStreamReader(csv, StandardCharsets.UTF_8))) {
+            boolean header = true;
+            for (CSVRecord record : parser) {
+                int number = Math.toIntExact(record.getRecordNumber());
+                if (header) {
+                    header = false;
+                    if (record.size() == 0 || record.get(0).replace("\uFEFF", "").isBlank())
+                        throw new ItemImportException("Файл пустой");
+                    continue;
+                }
                 if (parsed.size() == MAX_ROWS) throw new ItemImportException("В файле должно быть не больше " + MAX_ROWS + " товаров");
-                String[] columns = line.split(";", -1);
-                if (columns.length != 4 || columns[0].isBlank()) throw new ItemImportException("Строка " + number + ": неверный формат");
+                if (record.size() != 4) throw new ItemImportException("Строка " + number + ": ожидается 4 поля");
+                String title = record.get(0).strip();
+                String description = record.get(1).strip();
+                String image = record.get(2).strip().replaceFirst("^/", "");
+                if (image.isEmpty()) image = "images/no-image.svg";
+                checkLength(number, "название", title, 255, true);
+                checkLength(number, "описание", description, 2000, false);
+                checkLength(number, "путь изображения", image, 255, false);
                 long price;
-                try { price = Long.parseLong(columns[3].strip()); }
-                catch (NumberFormatException ex) { throw new ItemImportException("Строка " + number + ": некорректная цена"); }
+                try { price = Long.parseLong(record.get(3).strip()); }
+                catch (NumberFormatException ex) { throw new ItemImportException("Строка " + number + ": некорректная цена (от 0 до " + Long.MAX_VALUE + ")"); }
                 if (price < 0) throw new ItemImportException("Строка " + number + ": цена не может быть отрицательной");
-                String image = columns[2].strip().replaceFirst("^/", "");
-                parsed.add(new Item(columns[0].strip(), columns[1].strip(), image.isEmpty() ? "images/no-image.svg" : image, price));
+                parsed.add(new Item(title, description, image, price));
             }
+            if (header) throw new ItemImportException("Файл пустой");
         } catch (IOException ex) { throw new ItemImportException("Не удалось прочитать файл", ex); }
         return parsed;
+    }
+
+    private void checkLength(int line, String field, String value, int maximum, boolean required) {
+        if (required && value.isEmpty()) throw new ItemImportException("Строка " + line + ": поле «" + field + "» пустое");
+        if (value.length() > maximum) throw new ItemImportException("Строка " + line + ": поле «" + field
+                + "» длиннее " + maximum + " символов");
     }
 }
