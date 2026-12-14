@@ -18,6 +18,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import ru.yandex.practicum.mymarket.item.exception.ItemImportException;
 import ru.yandex.practicum.mymarket.item.model.Item;
+import ru.yandex.practicum.mymarket.item.cache.ItemCache;
 import ru.yandex.practicum.mymarket.item.repository.ItemRepository;
 
 @Service
@@ -26,9 +27,10 @@ public class ItemImportService {
     private final Semaphore imports = new Semaphore(2);
     private final ItemRepository items;
     private final TransactionalOperator transaction;
+    private final ItemCache cache;
 
-    public ItemImportService(ItemRepository items, TransactionalOperator transaction) {
-        this.items = items; this.transaction = transaction;
+    public ItemImportService(ItemRepository items, TransactionalOperator transaction, ItemCache cache) {
+        this.items = items; this.transaction = transaction; this.cache = cache;
     }
 
     public Mono<Integer> importItems(InputStream csv) {
@@ -38,6 +40,7 @@ public class ItemImportService {
             }
             return Mono.fromCallable(() -> parse(csv)).subscribeOn(Schedulers.boundedElastic())
                     .flatMap(parsed -> transaction.transactional(items.saveAll(parsed).count().map(Long::intValue)))
+                    .flatMap(count -> cache.invalidateCatalog().thenReturn(count))
                     .doFinally(signal -> imports.release());
         });
     }
