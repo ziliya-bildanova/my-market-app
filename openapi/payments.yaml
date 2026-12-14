@@ -1,0 +1,72 @@
+openapi: 3.0.3
+info:
+  title: Платежи интернет-магазина
+  version: 1.0.0
+  description: Суммы передаются в целых рублях. Ключ платежа обеспечивает идемпотентность повторного запроса.
+paths:
+  /api/payments/balance:
+    get:
+      operationId: getBalance
+      summary: Получить доступный баланс
+      responses:
+        '200':
+          description: Баланс
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BalanceResponse'
+  /api/payments:
+    post:
+      operationId: createPayment
+      summary: Списать средства
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentRequest'
+      responses:
+        '200':
+          description: Оплачено (также при повторном запросе с тем же ключом)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        '400':
+          description: Неверная сумма или ключ
+        '409':
+          description: Недостаточно средств либо повторный ключ с другой суммой
+components:
+  schemas:
+    BalanceResponse:
+      type: object
+      required: [balance]
+      properties:
+        balance:
+          type: integer
+          format: int64
+          minimum: 0
+    PaymentRequest:
+      type: object
+      required: [key, amount]
+      properties:
+        key:
+          type: string
+          minLength: 1
+          maxLength: 100
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+    PaymentResponse:
+      type: object
+      required: [key, amount, balance]
+      properties:
+        key:
+          type: string
+        amount:
+          type: integer
+          format: int64
+        balance:
+          type: integer
+          format: int64
