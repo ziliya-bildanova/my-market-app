@@ -13,6 +13,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
+import org.junit.jupiter.api.BeforeAll;
 import org.springframework.http.client.MultipartBodyBuilder;
 import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.test.web.reactive.server.WebTestClient;
@@ -25,6 +31,8 @@ import ru.yandex.practicum.mymarket.cart.model.CartItem;
 import ru.yandex.practicum.mymarket.cart.repository.CartItemRepository;
 import ru.yandex.practicum.mymarket.cart.service.CartService;
 import ru.yandex.practicum.mymarket.item.model.Item;
+import ru.yandex.practicum.mymarket.item.cache.ItemCache;
+import ru.yandex.practicum.mymarket.payment.PaymentGateway;
 import ru.yandex.practicum.mymarket.item.service.ItemImportService;
 import ru.yandex.practicum.mymarket.item.repository.ItemRepository;
 import ru.yandex.practicum.mymarket.order.repository.OrderItemRepository;
@@ -44,9 +52,19 @@ class MarketReactiveTest {
     @Autowired PurchaseService purchases;
     @Autowired OrderService orderService;
     @Autowired ItemImportService imports;
+    @MockitoBean PaymentGateway payments;
+    @MockitoBean ItemCache cache;
 
     @BeforeEach
     void clean() {
+        when(payments.balance()).thenReturn(Mono.just(Long.MAX_VALUE));
+        when(payments.pay(anyString(), anyLong())).thenReturn(Mono.empty());
+        when(cache.item(anyLong(), org.mockito.ArgumentMatchers.<java.util.function.Supplier<Mono<Item>>>any()))
+                .thenAnswer(invocation -> ((java.util.function.Supplier<Mono<Item>>) invocation.getArgument(1)).get());
+        when(cache.page(anyString(), anyString(), anyLong(), org.mockito.ArgumentMatchers.anyInt(),
+                org.mockito.ArgumentMatchers.<java.util.function.Supplier<Flux<Item>>>any()))
+                .thenAnswer(invocation -> ((java.util.function.Supplier<Flux<Item>>) invocation.getArgument(4)).get());
+        when(cache.invalidateCatalog()).thenReturn(Mono.empty());
         lines.deleteAll().then(orders.deleteAll()).then(cartItems.deleteAll()).then(items.deleteAll()).block();
     }
 
@@ -125,6 +143,25 @@ class MarketReactiveTest {
         web.post().uri("/buy").exchange().expectStatus().is3xxRedirection()
                 .expectHeader().valueEquals("Location", "/cart/items");
         StepVerifier.create(orders.count()).expectNext(1L).verifyComplete();
+        verify(payments).pay(anyString(), org.mockito.ArgumentMatchers.eq(150L));
+    }
+
+    @Test
+    void unavailableOrInsufficientBalanceDisablesCheckoutAndFailedPaymentKeepsCart() {
+        Item item = items.save(new Item("Мяч", "Описание", "images/ball.svg", 100)).block();
+        cart.changeItemCount(item.getId(), CartAction.PLUS).block();
+        when(payments.balance()).thenReturn(Mono.just(10L));
+        web.get().uri("/cart/items").exchange().expectStatus().isOk().expectBody(String.class)
+                .value(html -> assertThat(html).contains("Недостаточно средств", "disabled"));
+        when(payments.balance()).thenReturn(Mono.error(new IllegalStateException("offline")));
+        web.get().uri("/cart/items").exchange().expectStatus().isOk().expectBody(String.class)
+                .value(html -> assertThat(html).contains("Сервис платежей недоступен", "disabled"));
+        when(payments.pay(anyString(), anyLong())).thenReturn(Mono.error(
+                new ru.yandex.practicum.mymarket.payment.PaymentFailure("Недостаточно средств")));
+        web.post().uri("/buy").exchange().expectStatus().isOk().expectBody(String.class)
+                .value(html -> assertThat(html).contains("Недостаточно средств"));
+        StepVerifier.create(orders.count()).expectNext(0L).verifyComplete();
+        StepVerifier.create(cart.getItemCount(item.getId())).expectNext(1).verifyComplete();
     }
 
     @Test
