@@ -17,17 +17,20 @@ import ru.yandex.practicum.mymarket.order.model.Order;
 import ru.yandex.practicum.mymarket.order.model.OrderItem;
 import ru.yandex.practicum.mymarket.order.repository.OrderItemRepository;
 import ru.yandex.practicum.mymarket.order.repository.OrderRepository;
+import ru.yandex.practicum.mymarket.payment.PaymentGateway;
 
 @Service
 public class PurchaseService {
+    private final String instanceId = java.util.UUID.randomUUID().toString();
     private final CartItemRepository carts;
     private final ItemRepository items;
     private final OrderRepository orders;
     private final OrderItemRepository lines;
     private final CartLock lock;
+    private final PaymentGateway payments;
     public PurchaseService(CartItemRepository carts, ItemRepository items, OrderRepository orders,
-                           OrderItemRepository lines, CartLock lock) {
-        this.carts = carts; this.items = items; this.orders = orders; this.lines = lines; this.lock = lock;
+                           OrderItemRepository lines, CartLock lock, PaymentGateway payments) {
+        this.carts = carts; this.items = items; this.orders = orders; this.lines = lines; this.lock = lock; this.payments = payments;
     }
     @Transactional
     public Mono<Long> purchase() {
@@ -44,11 +47,17 @@ public class PurchaseService {
                         Money.total(snapshot.stream().map(line -> Money.cost(line.getPrice(), line.getQuantity())).toList());
                         return snapshot;
                     }).onErrorMap(ArithmeticException.class, AmountLimitException::new))
-                    .flatMap(snapshot -> orders.save(new Order(LocalDateTime.now())).flatMap(order ->
-                            reactor.core.publisher.Flux.fromIterable(snapshot).concatMap(line -> lines.save(
-                                    new OrderItem(order.getId(), line.getItemId(), line.getTitle(), line.getImgPath(),
-                                            line.getPrice(), line.getQuantity())))
-                                    .then(carts.deleteAll(cart)).thenReturn(order.getId())));
+                    .flatMap(snapshot -> lock.revision().flatMap(revision -> {
+                        long amount = Money.total(snapshot.stream()
+                                .map(line -> Money.cost(line.getPrice(), line.getQuantity())).toList());
+                        return payments.pay(instanceId + ":cart-" + revision, amount)
+                                .then(orders.save(new Order(LocalDateTime.now())).flatMap(order ->
+                                        reactor.core.publisher.Flux.fromIterable(snapshot)
+                                                .concatMap(line -> lines.save(new OrderItem(order.getId(),
+                                                        line.getItemId(), line.getTitle(), line.getImgPath(),
+                                                        line.getPrice(), line.getQuantity())))
+                                                .then(carts.deleteAll(cart)).thenReturn(order.getId())));
+                    }));
         });
     }
 }

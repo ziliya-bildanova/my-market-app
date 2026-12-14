@@ -13,6 +13,11 @@ public class CartLock {
         this.database = database;
     }
 
+    public Mono<Long> revision() {
+        return database.sql("SELECT revision FROM cart_guard WHERE id = 1")
+                .map((row, metadata) -> row.get("revision", Long.class)).one();
+    }
+
     public Mono<Void> acquire() {
         return database.sql("UPDATE cart_guard SET revision = revision + 1 WHERE id = 1")
                 .fetch().rowsUpdated().flatMap(updated -> updated == 1

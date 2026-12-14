@@ -12,6 +12,8 @@ import ru.yandex.practicum.mymarket.cart.dto.CartDto;
 import ru.yandex.practicum.mymarket.cart.model.CartItem;
 import ru.yandex.practicum.mymarket.cart.repository.CartItemRepository;
 import ru.yandex.practicum.mymarket.item.dto.ItemDto;
+import ru.yandex.practicum.mymarket.item.cache.ItemCache;
+import reactor.core.publisher.Flux;
 import ru.yandex.practicum.mymarket.item.exception.ItemNotFoundException;
 import ru.yandex.practicum.mymarket.item.repository.ItemRepository;
 
@@ -20,13 +22,15 @@ public class CartService {
     private final CartItemRepository carts;
     private final ItemRepository items;
     private final CartLock lock;
-    public CartService(CartItemRepository carts, ItemRepository items, CartLock lock) {
-        this.carts = carts; this.items = items; this.lock = lock;
+    private final ItemCache cache;
+    public CartService(CartItemRepository carts, ItemRepository items, CartLock lock, ItemCache cache) {
+        this.carts = carts; this.items = items; this.lock = lock; this.cache = cache;
     }
 
     public Mono<CartDto> getCart() {
         return carts.findAllByOrderByIdAsc().collectList().flatMap(lines ->
-            items.findAllById(lines.stream().map(CartItem::getItemId).toList()).collectMap(item -> item.getId())
+            Flux.fromIterable(lines).flatMap(line -> cache.item(line.getItemId(), () -> items.findById(line.getItemId())))
+                    .collectMap(item -> item.getId())
                 .map(byId -> {
                     List<ItemDto> result = lines.stream().map(line -> ItemDto.of(byId.get(line.getItemId()), line.getQuantity())).toList();
                     return new CartDto(result, Money.total(result.stream().map(item -> Money.cost(item.price(), item.count())).toList()));
