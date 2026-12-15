@@ -1,0 +1,38 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 10
+  payment-service:
+    build:
+      context: .
+      args:
+        MODULE: payment-service
+    environment:
+      PAYMENT_INITIAL_BALANCE: "100000"
+      PAYMENT_STORAGE_FILE: /app/data/payments.bin
+    volumes:
+      - payment-data:/app/data
+    ports:
+      - "8081:8081"
+  market-app:
+    build:
+      context: .
+      args:
+        MODULE: market-app
+    environment:
+      REDIS_HOST: redis
+      PAYMENT_BASE_URL: http://payment-service:8081
+    depends_on:
+      redis:
+        condition: service_healthy
+      payment-service:
+        condition: service_started
+    ports:
+      - "${MARKET_PORT:-8080}:8080"
+volumes:
+  payment-data:

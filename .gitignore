@@ -34,3 +34,6 @@ build/
 
 ### Application data ###
 /data/
+
+# Generated module outputs
+**/target/

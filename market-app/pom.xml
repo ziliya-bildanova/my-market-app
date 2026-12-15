@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+ <modelVersion>4.0.0</modelVersion><parent><groupId>ru.yandex.practicum</groupId><artifactId>my-market-parent</artifactId><version>0.0.1-SNAPSHOT</version></parent><artifactId>my-market-app</artifactId>
+ <dependencies>
+  <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webflux</artifactId></dependency>
+  <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-thymeleaf</artifactId></dependency>
+  <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-r2dbc</artifactId></dependency>
+  <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-redis-reactive</artifactId></dependency>
+  <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>2.20.1</version></dependency>
+  <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-annotations</artifactId><version>2.21</version></dependency>
+  <dependency><groupId>com.fasterxml.jackson.datatype</groupId><artifactId>jackson-datatype-jsr310</artifactId><version>2.20.1</version></dependency>
+  <dependency><groupId>io.r2dbc</groupId><artifactId>r2dbc-h2</artifactId><scope>runtime</scope></dependency>
+  <dependency><groupId>org.apache.commons</groupId><artifactId>commons-csv</artifactId><version>1.14.1</version></dependency>
+  <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webflux-test</artifactId><scope>test</scope></dependency>
+  <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-r2dbc-test</artifactId><scope>test</scope></dependency>
+  <dependency><groupId>io.projectreactor</groupId><artifactId>reactor-test</artifactId><scope>test</scope></dependency>
+  <dependency><groupId>org.testcontainers</groupId><artifactId>testcontainers</artifactId><version>1.21.4</version><scope>test</scope></dependency>
+ </dependencies>
+ <build><plugins><plugin><groupId>org.openapitools</groupId><artifactId>openapi-generator-maven-plugin</artifactId><version>${openapi-generator.version}</version><executions><execution><id>generate-payment-client</id><goals><goal>generate</goal></goals><configuration><inputSpec>${project.basedir}/../openapi/payments.yaml</inputSpec><generatorName>java</generatorName><library>webclient</library><output>${project.build.directory}/generated-sources/openapi</output><apiPackage>ru.yandex.practicum.mymarket.payment.generated.api</apiPackage><modelPackage>ru.yandex.practicum.mymarket.payment.generated.model</modelPackage><invokerPackage>ru.yandex.practicum.mymarket.payment.generated.invoker</invokerPackage><generateApiTests>false</generateApiTests><generateModelTests>false</generateModelTests><generateSupportingFiles>true</generateSupportingFiles><configOptions><useJakartaEe>true</useJakartaEe><dateLibrary>java8</dateLibrary><serializationLibrary>jackson</serializationLibrary><hideGenerationTimestamp>true</hideGenerationTimestamp><openApiNullable>false</openApiNullable></configOptions></configuration></execution></executions></plugin><plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId><executions><execution><goals><goal>repackage</goal></goals></execution></executions></plugin></plugins></build>
+</project>
