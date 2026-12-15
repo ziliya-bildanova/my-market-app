@@ -53,8 +53,10 @@ paths:
                 $ref: '#/components/schemas/PaymentResponse'
         '400':
           description: Неверная сумма или ключ
+        '402':
+          description: Недостаточно средств — списание не выполнялось
         '409':
-          description: Недостаточно средств либо повторный ключ с другой суммой
+          description: Ключ уже использовался с другой суммой — требуется разбор конфликта
 components:
   schemas:
     BalanceResponse:

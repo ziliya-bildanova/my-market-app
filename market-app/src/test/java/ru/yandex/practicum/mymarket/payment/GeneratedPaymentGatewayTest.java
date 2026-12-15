@@ -22,8 +22,12 @@ class GeneratedPaymentGatewayTest {
                         .flatMap(body -> {
                             paymentBody.set(body);
                             if (body.contains("\"amount\":130")) {
-                                response.status(409);
+                                response.status(402);
                                 return response.sendString(reactor.core.publisher.Mono.just("insufficient balance")).then();
+                            }
+                            if (body.contains("\"amount\":131")) {
+                                response.status(409);
+                                return response.sendString(reactor.core.publisher.Mono.just("key reused with another amount")).then();
                             }
                             return response.header("Content-Type", "application/json")
                                     .sendString(reactor.core.publisher.Mono.just("{\"key\":\"cart-1\",\"amount\":30,\"balance\":90}"))
@@ -43,7 +47,12 @@ class GeneratedPaymentGatewayTest {
             StepVerifier.create(gateway.balance()).expectNext(120L).verifyComplete();
             StepVerifier.create(gateway.pay("cart-1", 30)).verifyComplete();
             assertThat(paymentBody.get()).contains("cart-1", "30");
-            StepVerifier.create(gateway.pay("cart-2", 130)).expectError(PaymentFailure.class).verify();
+            StepVerifier.create(gateway.pay("cart-2", 130)).expectError(PaymentDeclined.class).verify();
+            StepVerifier.create(gateway.pay("cart-1", 131))
+                    .expectErrorMatches(error -> error instanceof PaymentFailure
+                            && !(error instanceof PaymentDeclined)
+                            && error.getMessage().contains("Конфликт ключа"))
+                    .verify();
             StepVerifier.create(gateway.paid("cart-1", 30)).expectNext(true).verifyComplete();
             StepVerifier.create(gateway.paid("missing", 30)).expectNext(false).verifyComplete();
         } finally {

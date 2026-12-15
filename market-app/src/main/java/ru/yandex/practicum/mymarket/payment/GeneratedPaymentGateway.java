@@ -24,8 +24,11 @@ public class GeneratedPaymentGateway implements PaymentGateway {
     @Override
     public Mono<Void> pay(String key, long amount) {
         return api.createPayment(new PaymentRequest().key(key).amount(amount)).timeout(Duration.ofSeconds(5))
-                .onErrorMap(WebClientResponseException.Conflict.class,
+                .onErrorMap(error -> error instanceof WebClientResponseException response
+                                && response.getStatusCode().value() == 402,
                         error -> new PaymentDeclined("Недостаточно средств для оплаты", error))
+                .onErrorMap(WebClientResponseException.Conflict.class,
+                        error -> new PaymentFailure("Конфликт ключа платежа: требуется проверка оплаты", error))
                 .onErrorMap(error -> !(error instanceof PaymentFailure),
                         error -> new PaymentFailure("Сервис платежей недоступен. Попробуйте позже", error)).then();
     }
