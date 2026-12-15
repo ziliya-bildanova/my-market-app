@@ -18,6 +18,8 @@ public class ItemCache {
     private final ReactiveStringRedisTemplate redis;
     private final ObjectMapper mapper = new ObjectMapper();
     private final Duration ttl;
+    // The H2 catalog is recreated on every market startup; never reuse an older process's keys.
+    private final String namespace = "market:" + java.util.UUID.randomUUID() + ":";
 
     public ItemCache(ReactiveStringRedisTemplate redis, @Value("${market.cache.ttl:PT2M}") Duration ttl) {
         this.redis = redis;
@@ -25,7 +27,7 @@ public class ItemCache {
     }
 
     public Mono<Item> item(long id, Supplier<Mono<Item>> loader) {
-        String key = "market:item:" + id;
+        String key = namespace + "item:" + id;
         return redis.opsForValue().get(key).onErrorResume(ex -> Mono.empty())
                 .flatMap(value -> decode(value, Item.class))
                 .switchIfEmpty(Mono.defer(loader).flatMap(item -> redis.opsForValue().set(key, encode(item), ttl)
@@ -33,7 +35,7 @@ public class ItemCache {
     }
 
     public Flux<Item> page(String pattern, String sort, long offset, int limit, Supplier<Flux<Item>> loader) {
-        String key = "market:catalog:" + sort + ":" + offset + ":" + limit + ":" +
+        String key = namespace + "catalog:" + sort + ":" + offset + ":" + limit + ":" +
                 java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(pattern.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         return redis.opsForValue().get(key).onErrorResume(ex -> Mono.empty())
                 .flatMap(value -> decode(value, Item[].class).map(List::of))
@@ -43,7 +45,7 @@ public class ItemCache {
     }
 
     public Mono<Void> invalidateCatalog() {
-        return redis.scan(org.springframework.data.redis.core.ScanOptions.scanOptions().match("market:catalog:*").build())
+        return redis.scan(org.springframework.data.redis.core.ScanOptions.scanOptions().match(namespace + "catalog:*").build())
                 .flatMap(redis::delete).then().onErrorResume(ex -> Mono.empty());
     }
 

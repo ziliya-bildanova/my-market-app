@@ -61,4 +61,19 @@ class ItemCacheIntegrationTest {
         cache.page("%", "PRICE", 0, 3, () -> { pages.incrementAndGet(); return Flux.just(item); }).collectList().block();
         assertThat(pages).hasValue(3);
     }
+
+    @Test
+    void anotherMarketProcessCannotSeeItemsOrPagesFromPreviousH2Database() {
+        Item oldItem = new Item(99L, "Старый", "Удалён при рестарте", "images/ball.svg", 10);
+        cache.item(99, () -> Mono.just(oldItem)).block();
+        cache.page("%", "NO", 0, 6, () -> Flux.just(oldItem)).collectList().block();
+
+        ItemCache restarted = new ItemCache(redis, java.time.Duration.ofMinutes(2));
+        AtomicInteger reads = new AtomicInteger();
+        assertThat(restarted.item(99, () -> { reads.incrementAndGet(); return Mono.empty(); }).block()).isNull();
+        assertThat(restarted.page("%", "NO", 0, 6, () -> {
+            reads.incrementAndGet(); return Flux.empty();
+        }).collectList().block()).isEmpty();
+        assertThat(reads).hasValue(2);
+    }
 }
