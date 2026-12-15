@@ -16,6 +16,7 @@ RUN useradd --system --create-home market
 WORKDIR /app
 ARG MODULE=market-app
 COPY --from=build /build/${MODULE}/target/*-0.0.1-SNAPSHOT.jar app.jar
+RUN mkdir -p /app/data && chown market:market /app/data
 USER market
 EXPOSE 8080 8081
 ENTRYPOINT ["java", "-jar", "app.jar"]
