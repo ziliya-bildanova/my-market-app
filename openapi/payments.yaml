@@ -4,6 +4,25 @@ info:
   version: 1.0.0
   description: Суммы передаются в целых рублях. Ключ платежа обеспечивает идемпотентность повторного запроса.
 paths:
+  /api/payments/{key}:
+    get:
+      operationId: getPayment
+      summary: Получить результат ранее начатого платежа по ключу
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Платёж выполнен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        '404':
+          description: Платёж с таким ключом не найден
   /api/payments/balance:
     get:
       operationId: getBalance

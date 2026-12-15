@@ -27,6 +27,9 @@ class PaymentServiceTest {
                     .bodyValue("{\"key\":\"order-1\",\"amount\":70}").exchange().expectStatus().isOk()
                     .expectBody().jsonPath("$.balance").isEqualTo(30);
         }
+        web.get().uri("/api/payments/order-1").exchange().expectStatus().isOk()
+                .expectBody().jsonPath("$.amount").isEqualTo(70);
+        web.get().uri("/api/payments/missing").exchange().expectStatus().isNotFound();
         web.post().uri("/api/payments").contentType(MediaType.APPLICATION_JSON)
                 .bodyValue("{\"key\":\"order-2\",\"amount\":31}").exchange().expectStatus().isEqualTo(409);
         web.post().uri("/api/payments").contentType(MediaType.APPLICATION_JSON)

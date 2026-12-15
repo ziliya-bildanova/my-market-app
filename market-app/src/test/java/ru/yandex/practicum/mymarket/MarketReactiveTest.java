@@ -18,6 +18,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
 import org.junit.jupiter.api.BeforeAll;
 import org.springframework.http.client.MultipartBodyBuilder;
 import org.springframework.web.reactive.function.BodyInserters;
@@ -39,6 +40,8 @@ import ru.yandex.practicum.mymarket.order.repository.OrderItemRepository;
 import ru.yandex.practicum.mymarket.order.repository.OrderRepository;
 import ru.yandex.practicum.mymarket.order.service.OrderService;
 import ru.yandex.practicum.mymarket.purchase.service.PurchaseService;
+import ru.yandex.practicum.mymarket.purchase.repository.CheckoutAttemptRepository;
+import ru.yandex.practicum.mymarket.purchase.repository.CheckoutAttemptItemRepository;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureWebTestClient
@@ -52,6 +55,8 @@ class MarketReactiveTest {
     @Autowired PurchaseService purchases;
     @Autowired OrderService orderService;
     @Autowired ItemImportService imports;
+    @Autowired CheckoutAttemptRepository attempts;
+    @Autowired CheckoutAttemptItemRepository attemptLines;
     @MockitoBean PaymentGateway payments;
     @MockitoBean ItemCache cache;
 
@@ -59,13 +64,15 @@ class MarketReactiveTest {
     void clean() {
         when(payments.balance()).thenReturn(Mono.just(Long.MAX_VALUE));
         when(payments.pay(anyString(), anyLong())).thenReturn(Mono.empty());
+        when(payments.paid(anyString(), anyLong())).thenReturn(Mono.just(false));
         when(cache.item(anyLong(), org.mockito.ArgumentMatchers.<java.util.function.Supplier<Mono<Item>>>any()))
                 .thenAnswer(invocation -> ((java.util.function.Supplier<Mono<Item>>) invocation.getArgument(1)).get());
         when(cache.page(anyString(), anyString(), anyLong(), org.mockito.ArgumentMatchers.anyInt(),
                 org.mockito.ArgumentMatchers.<java.util.function.Supplier<Flux<Item>>>any()))
                 .thenAnswer(invocation -> ((java.util.function.Supplier<Flux<Item>>) invocation.getArgument(4)).get());
         when(cache.invalidateCatalog()).thenReturn(Mono.empty());
-        lines.deleteAll().then(orders.deleteAll()).then(cartItems.deleteAll()).then(items.deleteAll()).block();
+        attemptLines.deleteAll().then(attempts.deleteAll()).then(lines.deleteAll()).then(orders.deleteAll())
+                .then(cartItems.deleteAll()).then(items.deleteAll()).block();
     }
 
     @Test
@@ -162,6 +169,80 @@ class MarketReactiveTest {
                 .value(html -> assertThat(html).contains("Недостаточно средств"));
         StepVerifier.create(orders.count()).expectNext(0L).verifyComplete();
         StepVerifier.create(cart.getItemCount(item.getId())).expectNext(1).verifyComplete();
+    }
+
+    @Test
+    void lostPaymentResponseIsReconciledBeforeAnyNewCharge() {
+        Item item = items.save(new Item("Мяч", "Описание", "images/ball.svg", 30)).block();
+        cart.changeItemCount(item.getId(), CartAction.PLUS).block();
+        java.util.concurrent.atomic.AtomicLong balance = new java.util.concurrent.atomic.AtomicLong(100);
+        when(payments.pay(anyString(), anyLong())).thenAnswer(invocation -> Mono.defer(() -> {
+            balance.addAndGet(-30);
+            return Mono.error(new ru.yandex.practicum.mymarket.payment.PaymentFailure("Ответ потерян"));
+        }));
+        StepVerifier.create(purchases.purchase()).expectError(ru.yandex.practicum.mymarket.payment.PaymentFailure.class)
+                .verify();
+        assertThat(balance.get()).isEqualTo(70);
+        StepVerifier.create(attempts.count()).expectNext(1L).verifyComplete();
+        cart.changeItemCount(item.getId(), CartAction.PLUS).block();
+        web.get().uri("/cart/items").exchange().expectStatus().isOk().expectBody(String.class)
+                .value(html -> assertThat(html).contains("Результат предыдущей оплаты неизвестен", "Уточнить оплату"));
+        when(payments.paid(anyString(), anyLong())).thenReturn(Mono.just(true));
+        Long orderId = purchases.purchase().block();
+        assertThat(orderId).isNotNull();
+        StepVerifier.create(orderService.getOrder(orderId)).assertNext(order -> {
+            assertThat(order.totalSum()).isEqualTo(30);
+            assertThat(order.items().getFirst().count()).isEqualTo(1);
+        }).verifyComplete();
+        StepVerifier.create(cart.getItemCount(item.getId())).expectNext(1).verifyComplete();
+        StepVerifier.create(attempts.count()).expectNext(0L).verifyComplete();
+        assertThat(balance.get()).isEqualTo(70);
+        verify(payments, times(1)).pay(anyString(), org.mockito.ArgumentMatchers.eq(30L));
+    }
+
+    @Test
+    void unknownPaymentStatusDoesNotAllowAnotherDebit() {
+        Item item = items.save(new Item("Мяч", "Описание", "images/ball.svg", 30)).block();
+        cart.changeItemCount(item.getId(), CartAction.PLUS).block();
+        when(payments.pay(anyString(), anyLong())).thenReturn(Mono.error(new ru.yandex.practicum.mymarket.payment.PaymentFailure("timeout")));
+        StepVerifier.create(purchases.purchase()).expectError(ru.yandex.practicum.mymarket.payment.PaymentFailure.class).verify();
+        when(payments.paid(anyString(), anyLong())).thenReturn(Mono.error(new ru.yandex.practicum.mymarket.payment.PaymentFailure("status unavailable")));
+        cart.changeItemCount(item.getId(), CartAction.PLUS).block();
+        StepVerifier.create(purchases.purchase()).expectError(ru.yandex.practicum.mymarket.payment.PaymentFailure.class).verify();
+        StepVerifier.create(orders.count()).expectNext(0L).verifyComplete();
+        StepVerifier.create(attempts.count()).expectNext(1L).verifyComplete();
+        verify(payments, times(1)).pay(anyString(), anyLong());
+    }
+
+    @Test
+    void missingPaymentIsRetriedWithOriginalKeyAndAmount() {
+        Item item = items.save(new Item("Мяч", "Описание", "images/ball.svg", 30)).block();
+        cart.changeItemCount(item.getId(), CartAction.PLUS).block();
+        when(payments.pay(anyString(), anyLong()))
+                .thenReturn(Mono.error(new ru.yandex.practicum.mymarket.payment.PaymentFailure("lost response")))
+                .thenReturn(Mono.empty());
+        StepVerifier.create(purchases.purchase()).expectError(ru.yandex.practicum.mymarket.payment.PaymentFailure.class).verify();
+        String originalKey = attempts.findFirstByOrderByIdAsc().block().getPaymentKey();
+        cart.changeItemCount(item.getId(), CartAction.PLUS).block();
+        when(payments.paid(anyString(), anyLong())).thenReturn(Mono.just(false));
+        Long orderId = purchases.purchase().block();
+        assertThat(orderId).isNotNull();
+        verify(payments, times(2)).pay(org.mockito.ArgumentMatchers.eq(originalKey), org.mockito.ArgumentMatchers.eq(30L));
+        StepVerifier.create(cart.getItemCount(item.getId())).expectNext(1).verifyComplete();
+    }
+
+    @Test
+    void definitiveDeclineReleasesAttemptAndPreservesCart() {
+        Item item = items.save(new Item("Мяч", "Описание", "images/ball.svg", 30)).block();
+        cart.changeItemCount(item.getId(), CartAction.PLUS).block();
+        when(payments.pay(anyString(), anyLong())).thenReturn(Mono.error(
+                new ru.yandex.practicum.mymarket.payment.PaymentDeclined("Недостаточно средств", null)));
+        StepVerifier.create(purchases.purchase())
+                .expectError(ru.yandex.practicum.mymarket.payment.PaymentDeclined.class).verify();
+        StepVerifier.create(attempts.count()).expectNext(0L).verifyComplete();
+        StepVerifier.create(attemptLines.count()).expectNext(0L).verifyComplete();
+        StepVerifier.create(cart.getItemCount(item.getId())).expectNext(1).verifyComplete();
+        StepVerifier.create(orders.count()).expectNext(0L).verifyComplete();
     }
 
     @Test
@@ -331,7 +412,8 @@ class MarketReactiveTest {
         var purchased = Flux.merge(IntStream.range(0, 2).mapToObj(i -> Mono.defer(() -> {
             await(start);
             return purchases.purchase();
-        }).subscribeOn(Schedulers.boundedElastic())).toList())
+        }).subscribeOn(Schedulers.boundedElastic())
+                .onErrorResume(ru.yandex.practicum.mymarket.payment.PaymentFailure.class, ex -> Mono.empty())).toList())
                 .doOnSubscribe(subscription -> start.countDown()).collectList().block(java.time.Duration.ofSeconds(30));
         assertThat(purchased).hasSize(1);
         StepVerifier.create(orders.count()).expectNext(1L).verifyComplete();

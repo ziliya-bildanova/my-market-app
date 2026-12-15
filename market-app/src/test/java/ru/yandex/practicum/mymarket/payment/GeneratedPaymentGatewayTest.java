@@ -28,7 +28,15 @@ class GeneratedPaymentGatewayTest {
                             return response.header("Content-Type", "application/json")
                                     .sendString(reactor.core.publisher.Mono.just("{\"key\":\"cart-1\",\"amount\":30,\"balance\":90}"))
                                     .then();
-                        }))).bindNow();
+                        }))
+                .get("/api/payments/{key}", (request, response) -> {
+                    if (request.param("key").equals("missing")) {
+                        response.status(404);
+                        return response.send();
+                    }
+                    return response.header("Content-Type", "application/json")
+                            .sendString(reactor.core.publisher.Mono.just("{\"key\":\"cart-1\",\"amount\":30,\"balance\":90}"));
+                })).bindNow();
         try {
             var api = new DefaultApi(new ApiClient().setBasePath("http://127.0.0.1:" + server.port()));
             PaymentGateway gateway = new GeneratedPaymentGateway(api);
@@ -36,6 +44,8 @@ class GeneratedPaymentGatewayTest {
             StepVerifier.create(gateway.pay("cart-1", 30)).verifyComplete();
             assertThat(paymentBody.get()).contains("cart-1", "30");
             StepVerifier.create(gateway.pay("cart-2", 130)).expectError(PaymentFailure.class).verify();
+            StepVerifier.create(gateway.paid("cart-1", 30)).expectNext(true).verifyComplete();
+            StepVerifier.create(gateway.paid("missing", 30)).expectNext(false).verifyComplete();
         } finally {
             server.disposeNow(Duration.ofSeconds(5));
         }

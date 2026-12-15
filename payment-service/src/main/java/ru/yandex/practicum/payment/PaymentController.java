@@ -24,4 +24,9 @@ public class PaymentController implements ApiApi {
     public Mono<ResponseEntity<PaymentResponse>> createPayment(Mono<PaymentRequest> request, ServerWebExchange exchange) {
         return request.flatMap(ledger::pay).map(ResponseEntity::ok);
     }
+
+    @Override
+    public Mono<ResponseEntity<PaymentResponse>> getPayment(String key, ServerWebExchange exchange) {
+        return ledger.payment(key).map(ResponseEntity::ok);
+    }
 }

@@ -32,6 +32,16 @@ public class PaymentLedger {
         return Mono.fromSupplier(() -> debit(request));
     }
 
+    public Mono<PaymentResponse> payment(String key) {
+        return Mono.fromSupplier(() -> {
+            synchronized (this) {
+                PaymentResponse result = payments.get(key);
+                if (result == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Платёж не найден");
+                return result;
+            }
+        });
+    }
+
     private synchronized PaymentResponse debit(PaymentRequest request) {
         if (request == null || request.getKey() == null || request.getKey().isBlank()
                 || request.getKey().length() > 100 || request.getAmount() == null || request.getAmount() <= 0) {

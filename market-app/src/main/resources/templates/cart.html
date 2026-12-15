@@ -47,10 +47,11 @@
         <div class="row p-2">
             <div class="col">
                 <div class="alert alert-warning" th:if="${!items.isEmpty() and !checkout.allowed()}" th:text="${checkout.message()}"></div>
-                <form action="/buy" method="post" th:if="${!items.isEmpty()}">
+                <form action="/buy" method="post" th:if="${!items.isEmpty() or checkout.pending()}">
                     <div class="hstack gap-3">
                         <h2 th:text="'Итого: '+${total}+' руб.'"/>
-                        <button class="btn btn-warning ms-auto" th:disabled="${!checkout.allowed()}">Купить</button>
+                        <button class="btn btn-warning ms-auto" th:disabled="${!checkout.allowed() and !checkout.pending()}"
+                                th:text="${checkout.pending() ? 'Уточнить оплату' : 'Купить'}">Купить</button>
                     </div>
                 </form>
             </div>
